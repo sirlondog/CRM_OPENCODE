@@ -609,6 +609,7 @@
   .dashboard { display: none; }
   .dash-controls { display: flex; align-items: center; gap: 10px; margin-bottom: 18px; flex-wrap: wrap; }
   .dash-controls label { font-size: 13px; color: var(--text-light); }
+  .dash-backup-hint { font-size: 12px; color: var(--text-muted); }
   .dash-month { display: inline-block; min-width: 180px; }
   .dash-cards { display: flex; gap: 16px; flex-wrap: wrap; }
   .dash-card {
@@ -815,6 +816,8 @@
       <div class="dash-controls">
         <label for="dashMonth">Месяц</label>
         <select id="dashMonth" class="filter-select dash-month" onchange="renderDashboard()"></select>
+        <button type="button" class="btn-stock-act" id="btnCreateBackup" onclick="createFullBackup()">Создать полный бэкап</button>
+        <span id="backupHint" class="dash-backup-hint"></span>
       </div>
       <div class="dash-cards">
         <div class="dash-card">
@@ -2436,6 +2439,29 @@ function renderDashboard() {
   if (salaryEl) salaryEl.textContent = sumByCategory('ЗП Игорь').toLocaleString('ru-RU') + ' ₽';
   const adsEl = document.getElementById('dashAds');
   if (adsEl) adsEl.textContent = sumByCategory('Директ').toLocaleString('ru-RU') + ' ₽';
+}
+
+async function createFullBackup() {
+  const btn = document.getElementById('btnCreateBackup');
+  const hint = document.getElementById('backupHint');
+  if (!confirm('Создать полный бэкап: база данных + файлы сайта + все чеки?')) return;
+  if (btn) btn.disabled = true;
+  if (hint) hint.textContent = 'Создаю бэкап…';
+  try {
+    const d = await api('backup_create');
+    const text = 'Бэкап создан:\n' + d.path +
+      '\nБаза: ' + d.db +
+      '\nФайлов: ' + d.files +
+      (d.zip ? '\nАрхив: ' + d.zip : '');
+    if (hint) hint.textContent = 'Бэкап: ' + (d.zip || d.path);
+    alert(text);
+    if (typeof dbgLog === 'function') dbgLog('INFO', 'Создан полный бэкап: ' + d.path);
+  } catch (e) {
+    if (hint) hint.textContent = '';
+    alert(e.message || 'Не удалось создать бэкап');
+  } finally {
+    if (btn) btn.disabled = false;
+  }
 }
 
 // старый формат (плоский список позиций) → новый (блоки конфигураций)

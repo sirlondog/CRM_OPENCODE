@@ -66,19 +66,143 @@ function debugLogDir() {
     return $dir;
 }
 
-// Файлы чеков лежат на диске вне публичной папки сайта (можно переопределить
-// константой CRM_FILES_DIR в db.php). В базе — только сведения о файле.
+// Файлы чеков и вложений заказов лежат в папке crm_files рядом с api.php,
+// то есть внутри папки сайта. Прямой доступ закрыт .htaccess; в базе — только
+// сведения о файле. Путь можно переопределить константой CRM_FILES_DIR в db.php.
 function receiptsDir() {
-    $dir = defined('CRM_FILES_DIR') ? CRM_FILES_DIR : dirname(dirname(__DIR__)) . '/crm_files';
+    $dir = defined('CRM_FILES_DIR') ? CRM_FILES_DIR : __DIR__ . '/crm_files';
     if (!is_dir($dir)) @mkdir($dir, 0700, true);
     $ht = $dir . '/.htaccess';
     if (!file_exists($ht)) {
         @file_put_contents($ht,
+            "Options -Indexes\n" .
             "<IfModule mod_authz_core.c>\nRequire all denied\n</IfModule>\n" .
             "<IfModule !mod_authz_core.c>\nDeny from all\n</IfModule>\n");
     }
     return $dir;
 }
+// Старый путь, который использовался до переезда файлов в папку сайта.
+function legacyReceiptsDir() {
+    return dirname(dirname(__DIR__)) . '/crm_files';
+}
+// Нормализуем относительный путь из БД и ищем файл сначала в новом месте,
+// потом в старом — старые чеки должны продолжать открываться.
+function receiptRelPath($rel) {
+    $rel = ltrim(str_replace('\\', '/', (string)$rel), '/');
+    if ($rel === '' || strpos($rel, '..') !== false) return '';
+    return $rel;
+}
+function receiptFilePath($rel) {
+    $rel = receiptRelPath($rel);
+    if ($rel === '') return '';
+    $newPath = receiptsDir() . '/' . $rel;
+    if (is_file($newPath)) return $newPath;
+    $oldPath = legacyReceiptsDir() . '/' . $rel;
+    if (is_file($oldPath)) return $oldPath;
+    return $newPath;
+}
+// Однократно копируем уже загруженные файлы из старой папки в новую.
+function relocateLegacyFiles($pdo) {
+    if (settingGet($pdo, 'crm_files_relocated') === '1') return 0;
+    $oldBase = legacyReceiptsDir();
+    if (!is_dir($oldBase)) { settingSet($pdo, 'crm_files_relocated', '1'); return 0; }
+    $newBase = receiptsDir();
+    $lists = [
+        itemsFromRaw(settingGet($pdo, 'stock_receipts')),
+        orderFilesList($pdo),
+    ];
+    $pending = 0;
+    $copied = 0;
+    foreach ($lists as $list) {
+        foreach ($list as $it) {
+            $rel = receiptRelPath($it['path'] ?? '');
+            if ($rel === '') continue;
+            $src = $oldBase . '/' . $rel;
+            $dst = $newBase . '/' . $rel;
+            if (!is_file($src) || is_file($dst)) continue;
+            $pending++;
+            @mkdir(dirname($dst), 0700, true);
+            if (@copy($src, $dst) && is_file($dst)) $copied++;
+        }
+    }
+    if ($pending === 0) settingSet($pdo, 'crm_files_relocated', '1');
+    return $copied;
+}
+
+// ================= ПОЛНЫЙ БЭКАП =================
+// Всё складывается в одну папку: /var/www/u2959673/data/crm_backups/<дата_время>/
+function backupRoot() {
+    $dir = dirname(dirname(__DIR__)) . '/crm_backups';
+    if (!is_dir($dir)) @mkdir($dir, 0700, true);
+    $ht = $dir . '/.htaccess';
+    if (!file_exists($ht)) {
+        @file_put_contents($ht,
+            "Options -Indexes\n" .
+            "<IfModule mod_authz_core.c>\nRequire all denied\n</IfModule>\n" .
+            "<IfModule !mod_authz_core.c>\nDeny from all\n</IfModule>\n");
+    }
+    return $dir;
+}
+function dumpDatabaseSql($pdo) {
+    $tables = $pdo->query('SHOW TABLES')->fetchAll(PDO::FETCH_COLUMN);
+    $sql = "-- CRM backup " . date('c') . "\nSET FOREIGN_KEY_CHECKS=0;\n";
+    foreach ($tables as $table) {
+        $t = '`' . str_replace('`', '``', (string)$table) . '`';
+        $create = $pdo->query('SHOW CREATE TABLE ' . $t)->fetch(PDO::FETCH_NUM);
+        $sql .= "\nDROP TABLE IF EXISTS " . $t . ";\n";
+        $sql .= (isset($create[1]) ? $create[1] : '') . ";\n";
+        $rows = $pdo->query('SELECT * FROM ' . $t)->fetchAll(PDO::FETCH_ASSOC);
+        if (!$rows) continue;
+        $cols = array_map(function ($c) { return '`' . str_replace('`', '``', (string)$c) . '`'; }, array_keys($rows[0]));
+        $prefix = 'INSERT INTO ' . $t . ' (' . implode(',', $cols) . ') VALUES ';
+        $values = [];
+        foreach ($rows as $row) {
+            $vals = array_map(function ($v) use ($pdo) {
+                return $v === null ? 'NULL' : $pdo->quote((string)$v);
+            }, array_values($row));
+            $values[] = '(' . implode(',', $vals) . ')';
+        }
+        $sql .= $prefix . implode(",\n", $values) . ";\n";
+    }
+    $sql .= "\nSET FOREIGN_KEY_CHECKS=1;\n";
+    return $sql;
+}
+function copyTree($src, $dst) {
+    if (!is_dir($src)) return 0;
+    @mkdir($dst, 0700, true);
+    $count = 0;
+    $it = new RecursiveIteratorIterator(
+        new RecursiveDirectoryIterator($src, FilesystemIterator::SKIP_DOTS),
+        RecursiveIteratorIterator::SELF_FIRST
+    );
+    foreach ($it as $file) {
+        $rel = substr($file->getPathname(), strlen(rtrim($src, '/')) + 1);
+        if ($rel === '' || strpos($rel, '..') !== false) continue;
+        $target = $dst . '/' . $rel;
+        if ($file->isDir()) {
+            @mkdir($target, 0700, true);
+        } elseif ($file->isFile()) {
+            if (@copy($file->getPathname(), $target)) $count++;
+        }
+    }
+    return $count;
+}
+function zipTree($zip, $src, $prefix) {
+    if (!is_dir($src)) return 0;
+    $count = 0;
+    $it = new RecursiveIteratorIterator(
+        new RecursiveDirectoryIterator($src, FilesystemIterator::SKIP_DOTS),
+        RecursiveIteratorIterator::LEAVES_ONLY
+    );
+    foreach ($it as $file) {
+        if (!$file->isFile()) continue;
+        $rel = substr($file->getPathname(), strlen(rtrim($src, '/')) + 1);
+        if ($rel === '' || strpos($rel, '..') !== false) continue;
+        if ($zip->addFile($file->getPathname(), $prefix . '/' . $rel)) $count++;
+    }
+    return $count;
+}
+
 function settingGet($pdo, $k) {
     $st = $pdo->prepare('SELECT v FROM settings WHERE k = ?');
     $st->execute([$k]);
@@ -279,6 +403,8 @@ switch ($action) {
     // ---------- ЗАГРУЗКА ВСЕХ ДАННЫХ ----------
     case 'bootstrap':
         needAuth();
+        // Если папка файлов переехала в каталог сайта — переносим старые файлы один раз.
+        relocateLegacyFiles($pdo);
         // Один запрос на таблицу: при тысячах заказов так намного быстрее.
         $orders = [];
         foreach ($pdo->query('SELECT * FROM orders')->fetchAll() as $o) {
@@ -611,8 +737,8 @@ switch ($action) {
         $list = itemsFromRaw(settingGet($pdo, 'stock_receipts'));
         $meta = receiptFindById($list, $_GET['id'] ?? 0);
         if (!$meta || empty($meta['path'])) fail('Файл не найден', 404);
-        $path = receiptsDir() . '/' . $meta['path'];
-        if (!is_file($path)) fail('Файл не найден на диске', 404);
+        $path = receiptFilePath($meta['path']);
+        if ($path === '' || !is_file($path)) fail('Файл не найден на диске', 404);
         $asciiName = preg_replace('/[^\x20-\x7E]|["\\\\]/', '_', (string)$meta['name']);
         header('Content-Type: ' . $meta['mime']);
         header('Content-Length: ' . filesize($path));
@@ -733,8 +859,8 @@ switch ($action) {
             if (($x['id'] ?? '') === $id) $it = $x;
         }
         if (!$it) fail('Файл не найден', 404);
-        $path = receiptsDir() . '/' . $it['path'];
-        if (!is_file($path)) fail('Файл не найден на диске', 404);
+        $path = receiptFilePath($it['path']);
+        if ($path === '' || !is_file($path)) fail('Файл не найден на диске', 404);
         $asciiName = preg_replace('/[^\x20-\x7E]|["\\\\]/', '_', (string)$it['name']);
         header('Content-Type: ' . $it['mime']);
         header('Content-Length: ' . filesize($path));
@@ -754,7 +880,11 @@ switch ($action) {
             else $keep[] = $x;
         }
         if (!$gone) fail('Файл не найден', 404);
-        @unlink(receiptsDir() . '/' . $gone['path']);
+        $rel = receiptRelPath($gone['path'] ?? '');
+        if ($rel !== '') {
+            @unlink(receiptsDir() . '/' . $rel);
+            @unlink(legacyReceiptsDir() . '/' . $rel);
+        }
         settingSet($pdo, 'order_files', itemsJson($keep));
         out(['ok' => true]);
 
@@ -773,9 +903,14 @@ switch ($action) {
         $moved = 0;
         foreach ($items as &$x) {
             if (($x['number'] ?? '') !== $from) continue;
-            $src = receiptsDir() . '/' . $x['path'];
+            $src = receiptFilePath($x['path']);
             $name = orderFileUnique($toDir, $x['name']);
-            if (is_file($src) && !rename($src, $toDir . '/' . $name)) fail('Не удалось перенести файл «' . $x['name'] . '»', 500);
+            $dst = $toDir . '/' . $name;
+            if (is_file($src) && $src !== $dst) {
+                if (!@rename($src, $dst) && !(@copy($src, $dst) && @unlink($src))) {
+                    fail('Не удалось перенести файл «' . $x['name'] . '»', 500);
+                }
+            }
             $x['number'] = $to;
             $x['name'] = $name;
             $x['path'] = 'orders/' . orderFolderName($to) . '/' . $name;
@@ -784,7 +919,63 @@ switch ($action) {
         unset($x);
         if ($moved) settingSet($pdo, 'order_files', itemsJson($items));
         if (is_dir($fromDir) && count(scandir($fromDir)) === 2) @rmdir($fromDir);
+        $oldFromDir = legacyReceiptsDir() . '/orders/' . orderFolderName($from);
+        if (is_dir($oldFromDir) && count(scandir($oldFromDir)) === 2) @rmdir($oldFromDir);
         out(['ok' => true, 'moved' => $moved]);
+
+    case 'backup_create':
+        // Полный бэкап в одном месте: БД + файлы сайта + все чеки/вложения.
+        needAdmin();
+        relocateLegacyFiles($pdo);
+        $root = backupRoot();
+        $stamp = date('Ymd_His');
+        $dir = $root . '/' . $stamp;
+        if (is_dir($dir)) { $stamp .= '_' . bin2hex(random_bytes(2)); $dir = $root . '/' . $stamp; }
+        @mkdir($dir . '/db', 0700, true);
+        @mkdir($dir . '/site', 0700, true);
+        @mkdir($dir . '/files', 0700, true);
+
+        $dbFile = $dir . '/db/crm.sql';
+        if (file_put_contents($dbFile, dumpDatabaseSql($pdo), LOCK_EX) === false) {
+            fail('Не удалось сохранить дамп базы', 500);
+        }
+        $siteFiles = [];
+        foreach (['index.html', 'api.php', 'db.php'] as $name) {
+            $src = __DIR__ . '/' . $name;
+            if (is_file($src) && @copy($src, $dir . '/site/' . $name)) $siteFiles[] = $name;
+        }
+        // Сначала старая папка, затем новая — актуальные файлы перезапишут старые копии.
+        if (is_dir(legacyReceiptsDir())) $filesCount += copyTree(legacyReceiptsDir(), $dir . '/files');
+        $filesCount += copyTree(receiptsDir(), $dir . '/files');
+
+        $manifest = [
+            'created' => date('c'),
+            'database' => 'db/crm.sql',
+            'site' => $siteFiles,
+            'files' => $filesCount,
+        ];
+        @file_put_contents($dir . '/manifest.json',
+            json_encode($manifest, JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT));
+
+        $zipPath = $root . '/' . $stamp . '.zip';
+        if (class_exists('ZipArchive')) {
+            $zip = new ZipArchive();
+            if ($zip->open($zipPath, ZipArchive::CREATE | ZipArchive::OVERWRITE) === true) {
+                $zip->addFile($dbFile, 'db/crm.sql');
+                foreach ($siteFiles as $name) {
+                    $zip->addFile($dir . '/site/' . $name, 'site/' . $name);
+                }
+                zipTree($zip, $dir . '/files', 'files');
+                $zip->addFromString('manifest.json', json_encode($manifest, JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT));
+                $zip->close();
+            } else {
+                $zipPath = '';
+            }
+        } else {
+            $zipPath = '';
+        }
+        out(['ok' => true, 'path' => $dir, 'zip' => $zipPath,
+             'db' => $dbFile, 'files' => $filesCount, 'site' => $siteFiles]);
 
     default:
         fail('Неизвестное действие', 404);
