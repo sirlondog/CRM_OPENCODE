@@ -317,6 +317,19 @@
     color: var(--text); font-family: inherit; font-size: 13px;
   }
   .config-name-input:focus { outline: none; border-color: var(--green); box-shadow: 0 0 0 3px rgba(62,207,142,.12); }
+  .config-custom-label { width: 130px; min-width: 0; font-size: 12px; }
+  .config-custom-value { width: 100%; min-width: 0; }
+  .config-custom-del {
+    margin-left: 4px; background: none; border: none; cursor: pointer;
+    color: var(--text-muted); font-size: 12px; padding: 2px 4px; border-radius: 6px;
+  }
+  .config-custom-del:hover { color: var(--red); background: rgba(229,72,77,.12); }
+  .btn-config-field {
+    margin-top: 6px; background: none; border: 1px dashed var(--border);
+    border-radius: 8px; padding: 5px 10px; font-size: 12px; color: var(--text-light);
+    font-family: inherit; cursor: pointer;
+  }
+  .btn-config-field:hover { border-color: var(--green); color: var(--green); }
   .config-sum {
     font-weight: 600; font-size: 13px; color: var(--text);
     margin-top: 10px; min-height: 18px; font-family: var(--mono);
@@ -848,6 +861,7 @@
               <option value="Аренда офиса">Аренда офиса</option>
               <option value="Интернет">Интернет</option>
               <option value="Такси">Такси</option>
+              <option value="Другое">Другое</option>
             </select>
           </div>
           <div class="exp-field">
@@ -935,7 +949,12 @@
     <details class="stock-more" data-stock-more>
       <summary>Поставщик</summary>
       <label for="sSupplier">Поставщик</label>
-      <input id="sSupplier" type="text" autocomplete="off" placeholder="Например: ООО «ТехноСнаб»">
+      <div class="stock-suggest-wrap">
+        <input id="sSupplier" type="text" autocomplete="off" placeholder="Например: ООО «ТехноСнаб»"
+               onfocus="renderSupplierSuggest()" oninput="onSupplierInput()"
+               onkeydown="onSupplierKey(event)" onblur="hideSupplierSuggest(150)">
+        <div class="stock-suggest" id="sSupplierSuggest"></div>
+      </div>
     </details>
 
     <details class="stock-more" data-stock-more>
@@ -2214,7 +2233,8 @@ const CONFIG_LINES = [
   { label: 'Термопаста',         thermo: [['MX-3', 30000], ['MX-4', 40000], ['MX-5', 50000], ['MX-6', 60000], ['MX-7', 70000], ['MX-8', 80000]] },
   { label: 'Блок питания',       cats: ['Блок питания'] },
   { label: 'Корпус',             cats: ['Корпус'] },
-  { label: 'Вентиляторы',        cats: ['Вентилятор'] }
+  { label: 'Вентиляторы',        cats: ['Вентилятор'] },
+  { label: 'Монитор',            cats: ['Монитор'] }
 ];
 
 // ================= ДАШБОРД (только для логина admin) =================
@@ -2343,7 +2363,7 @@ function editExpense(id) {
   const ex = (expenses || []).find(x => Number(x.id) === Number(id));
   if (!ex) return;
   document.getElementById('expEditId').value = ex.id;
-  document.getElementById('expDate').value = ex.dt || new Date().toISOString().slice(0,10);
+  document.getElementById('expDate').value = ex.dt || todayStr();
   const cat = document.getElementById('expCategory');
   if (cat) cat.value = ex.category || 'ЗП Игорь';
   document.getElementById('expAmount').value = ex.amount != null ? ex.amount : '';
@@ -2369,7 +2389,7 @@ async function saveExpense() {
       await api('expenses_add', { dt, category, amount, note });
     }
     if (idEl) idEl.value = '';
-    if (document.getElementById('expDate')) document.getElementById('expDate').value = new Date().toISOString().slice(0,10);
+    if (document.getElementById('expDate')) document.getElementById('expDate').value = todayStr();
     if (amtEl) amtEl.value = '';
     if (noteEl) noteEl.value = '';
     await loadExpensesIfAdmin();
@@ -2377,6 +2397,13 @@ async function saveExpense() {
     if (typeof renderDashboard === 'function') renderDashboard();
   } catch (e) { alert(e.message || 'Ошибка'); }
 }
+// Дата нового расхода по умолчанию — сегодня (по местному времени).
+function setExpenseDateToday() {
+  const d = document.getElementById('expDate');
+  if (d && !d.value) d.value = todayStr();
+}
+setExpenseDateToday();
+
 async function deleteExpense(id) {
   if (!confirm('Удалить расход?')) return;
   try {
@@ -2433,6 +2460,69 @@ document.addEventListener('click', e => {
   if (!e.target.closest('.config-combo')) closeConfigCombos();
 });
 
+// произвольное поле, которое пользователь добавил в конфигурацию вручную
+function buildCustomConfigRow(saved, onChange) {
+  const tr = document.createElement('tr');
+  tr.dataset.custom = '1';
+  tr.dataset.line = saved && saved.line ? String(saved.line) : '';
+
+  const tdLabel = document.createElement('td');
+  tdLabel.className = 'config-line';
+  const label = document.createElement('input');
+  label.type = 'text';
+  label.className = 'config-custom-label';
+  label.placeholder = 'Поле';
+  label.title = 'Название поля';
+  label.value = saved && saved.line && !CONFIG_LINES.some(l => l.label === saved.line)
+    ? String(saved.line) : '';
+  label.oninput = () => { tr.dataset.line = label.value.trim(); onChange(); };
+  const del = document.createElement('button');
+  del.type = 'button';
+  del.className = 'config-custom-del';
+  del.textContent = '✕';
+  del.title = 'Удалить поле';
+  del.onclick = () => { tr.remove(); onChange(); if (typeof scheduleOrderDraftSave === 'function') scheduleOrderDraftSave(); };
+  tdLabel.appendChild(label);
+  tdLabel.appendChild(del);
+
+  const tdVal = document.createElement('td');
+  const val = document.createElement('input');
+  val.type = 'text';
+  val.className = 'config-custom-value';
+  val.placeholder = 'Значение вручную';
+  val.title = 'Значение поля';
+  val.value = saved && saved.name && saved.name !== 'Указать вручную' ? String(saved.name) : '';
+  val.oninput = onChange;
+  tdVal.appendChild(val);
+
+  const tdCost = document.createElement('td');
+  const cost = document.createElement('input');
+  cost.type = 'number';
+  cost.className = 'config-cost';
+  cost.min = '0';
+  cost.step = '1';
+  cost.placeholder = 'Сумма, ₽';
+  cost.title = 'Стоимость поля';
+  cost.value = (saved && saved.price !== undefined && saved.price !== null) ? saved.price : '';
+  cost.oninput = onChange;
+  tdCost.appendChild(cost);
+
+  tr.appendChild(tdLabel);
+  tr.appendChild(tdVal);
+  tr.appendChild(tdCost);
+  return tr;
+}
+function addCustomConfigRow(blockEl) {
+  const tbody = blockEl && blockEl.querySelector('tbody');
+  if (!tbody) return;
+  const tr = buildCustomConfigRow(null, () => updateBlockSum(blockEl));
+  tbody.appendChild(tr);
+  updateBlockSum(blockEl);
+  const label = tr.querySelector('.config-custom-label');
+  if (label) label.focus();
+  if (typeof scheduleOrderDraftSave === 'function') scheduleOrderDraftSave();
+}
+
 // сборка строк таблицы конфигурации в указанный tbody
 function buildConfigTableInto(tbody, savedList, onChange) {
   savedList = savedList || [];
@@ -2440,13 +2530,15 @@ function buildConfigTableInto(tbody, savedList, onChange) {
   tbody.innerHTML = '';
 
   CONFIG_LINES.forEach(line => {
-    // сначала ищем сохранённую позицию именно этой строки, затем — по категориям старых заказов
-    let idx = pending.findIndex(it => it.line === line.label);
-    if (idx === -1) idx = pending.findIndex(it => line.cats && line.cats.includes(it.category));
+    // сначала ищем сохранённую позицию именно этой строки, затем — по категориям старых заказов.
+    // Произвольные поля, добавленные вручную, к статичным строкам не привязываем.
+    let idx = pending.findIndex(it => !it.custom && it.line === line.label);
+    if (idx === -1) idx = pending.findIndex(it => !it.custom && line.cats && line.cats.includes(it.category));
     let saved = null;
     if (idx !== -1) { saved = pending[idx]; pending.splice(idx, 1); }
 
     const tr = document.createElement('tr');
+    tr.dataset.line = line.label;
     if (line.thermo) tr.dataset.thermo = '1';
 
     const tdLabel = document.createElement('td');
@@ -2702,6 +2794,11 @@ function buildConfigTableInto(tbody, savedList, onChange) {
     tr.appendChild(tdCost);
     tbody.appendChild(tr);
   });
+
+  // Произвольные поля, добавленные вручную в этой конфигурации.
+  pending.filter(it => it.custom === true).forEach(saved => {
+    tbody.appendChild(buildCustomConfigRow(saved, onChange));
+  });
 }
 
 function rowCost(tr) {
@@ -2718,6 +2815,7 @@ function updateBlockSum(blockEl) {
   let sum = 0;
   let allFilled = true;
   blockEl.querySelectorAll('tbody tr').forEach(tr => {
+    if (tr.dataset.custom === '1') { sum += rowCost(tr); return; }
     const sel = tr.querySelector('.config-part');
     if (!sel.value) { allFilled = false; return; }
     if (sel.value === 'none') return; // «Не нужно» — на сумму не влияет
@@ -2809,7 +2907,13 @@ function buildConfigBlock(block, idx) {
   table.appendChild(tbody);
   const sumEl = document.createElement('div');
   sumEl.className = 'config-sum';
+  const addField = document.createElement('button');
+  addField.type = 'button';
+  addField.className = 'btn-config-field';
+  addField.textContent = '+ Добавить поле вручную';
+  addField.onclick = () => addCustomConfigRow(div);
   body.appendChild(table);
+  body.appendChild(addField);
   body.appendChild(sumEl);
 
   div.appendChild(head);
@@ -2851,7 +2955,14 @@ function setAllConfigValues(value) {
   document.querySelectorAll('#configBlocks .config-block').forEach(updateBlockSum);
 }
 function setAllConfigSkipped() { setAllConfigValues('none'); }
-function clearAllConfig() { setAllConfigValues(''); }
+function clearAllConfig() {
+  setAllConfigValues('');
+  document.querySelectorAll('#configBlocks tr[data-custom="1"] input').forEach(el => {
+    el.value = '';
+    delete el.dataset.manual;
+  });
+  document.querySelectorAll('#configBlocks .config-block').forEach(updateBlockSum);
+}
 
 function renderConfigBlocks(blocks) {
   const container = document.getElementById('configBlocks');
@@ -2862,9 +2973,30 @@ function renderConfigBlocks(blocks) {
 
 function collectBlockItems(tbody) {
   const out = [];
-  tbody.querySelectorAll('tr').forEach((tr, i) => {
-    const line = CONFIG_LINES[i];
+  tbody.querySelectorAll('tr').forEach(tr => {
     const sel = tr.querySelector('.config-part');
+    if (!sel) {
+      // поле, добавленное вручную
+      const labelEl = tr.querySelector('.config-custom-label');
+      const valueEl = tr.querySelector('.config-custom-value');
+      const labelTyped = ((labelEl && labelEl.value) || '').trim();
+      const value = ((valueEl && valueEl.value) || '').trim();
+      const price = rowCost(tr);
+      if (!labelTyped && !value && !price) return;
+      const line = labelTyped || 'Доп. поле';
+      out.push({
+        line: line,
+        category: line,
+        name: value || 'Указать вручную',
+        price: price,
+        qty: 1,
+        manual: true,
+        custom: true
+      });
+      return;
+    }
+    const line = CONFIG_LINES.find(l => l.label === tr.dataset.line);
+    if (!line) return;
     const val = sel.value;
     if (!val) return;
 
@@ -3413,6 +3545,8 @@ let stockRelated = [];          // выбранные id заказов
 let stockReceiptIds = [];       // id чеков, привязанных к текущей позиции
 let posSuggest = [];            // подсказки моделей из «Железо»
 let posActive = -1;             // активная подсказка при выборе стрелками
+let supplierSuggest = [];       // подсказки поставщиков из уже добавленных позиций
+let supplierActive = -1;        // активная подсказка поставщика при выборе стрелками
 let stockSelected = new Set();  // отмеченные галочками позиции склада
 let stockPendingId = null;      // id будущей записи — нужен для имён файлов
 let stockArchiveView = false;   // смотрим архив позиций вместо активного склада
@@ -3996,6 +4130,70 @@ function onPositionKey(e) {
   if (e.key === 'Enter' && posActive >= 0) {
     e.preventDefault();
     choosePosition(posActive);
+  }
+}
+
+// ---- Подсказки поставщиков из уже добавленных позиций склада ----
+function supplierValues() {
+  const seen = new Set();
+  stock.forEach(s => {
+    const v = String(s.supplier || '').trim();
+    if (v) seen.add(v);
+  });
+  return Array.from(seen).sort((a, b) => a.localeCompare(b, 'ru'));
+}
+function supplierHighlight(text, q) {
+  if (!q) return esc(text);
+  const i = String(text).toLowerCase().indexOf(q.toLowerCase());
+  if (i < 0) return esc(text);
+  return esc(String(text).slice(0, i)) + '<mark>' + esc(String(text).slice(i, i + q.length)) +
+    '</mark>' + esc(String(text).slice(i + q.length));
+}
+function renderSupplierSuggest() {
+  const box = document.getElementById('sSupplierSuggest');
+  const input = document.getElementById('sSupplier');
+  if (!box || !input) return;
+  const q = (input.value || '').trim().toLowerCase();
+  supplierSuggest = supplierValues().filter(v => !q || v.toLowerCase().indexOf(q) >= 0).slice(0, 15);
+  supplierActive = -1;
+  box.innerHTML = supplierSuggest.length
+    ? supplierSuggest.map((v, i) =>
+        '<div class="stock-suggest-item" onmousedown="chooseSupplier(' + i + ')">' +
+        supplierHighlight(v, q) + '</div>').join('')
+    : '<div class="stock-suggest-empty">Нет сохранённых поставщиков — можно ввести новый.</div>';
+  box.classList.add('open');
+}
+function hideSupplierSuggest(delay) {
+  const box = document.getElementById('sSupplierSuggest');
+  if (!box) return;
+  if (delay) setTimeout(() => box.classList.remove('open'), delay);
+  else box.classList.remove('open');
+}
+function onSupplierInput() { renderSupplierSuggest(); }
+function chooseSupplier(i) {
+  const v = supplierSuggest[i];
+  if (v === undefined) return;
+  document.getElementById('sSupplier').value = v;
+  hideSupplierSuggest();
+}
+function onSupplierKey(e) {
+  const box = document.getElementById('sSupplierSuggest');
+  if (!box) return;
+  if (e.key === 'Escape') { hideSupplierSuggest(); return; }
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    e.preventDefault();
+    if (!box.classList.contains('open')) renderSupplierSuggest();
+    if (!supplierSuggest.length) return;
+    supplierActive = e.key === 'ArrowDown'
+      ? (supplierActive + 1) % supplierSuggest.length
+      : (supplierActive <= 0 ? supplierSuggest.length - 1 : supplierActive - 1);
+    box.querySelectorAll('.stock-suggest-item').forEach((el, i) =>
+      el.classList.toggle('active', i === supplierActive));
+    return;
+  }
+  if (e.key === 'Enter' && supplierActive >= 0) {
+    e.preventDefault();
+    chooseSupplier(supplierActive);
   }
 }
 
