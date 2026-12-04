@@ -3489,11 +3489,22 @@ async function _saveOrder() {
   let saved;
   let payload = { ...row };
   let res = null;
+  let conflictRetries = 0;
   for (let attempt = 0; attempt < 10; attempt++) {
     res = await write(payload);
     if (!res.error) break;
     const msg = (res.error && res.error.message) ? String(res.error.message) : '';
     if (msg.toLowerCase().includes('изменён другим') || msg.toLowerCase().includes('changed by another') || msg.indexOf('409') >= 0 || (res.error && res.error.code === 'PGRST301')) {
+      // Заказ реально изменился (например, статус поменяли из списка).
+      // ОбновляемONLY контрольную метку времени и повторяем сохранение, чтобы не терять введённые правки.
+      if (conflictRetries < 1 && editingId) {
+        conflictRetries++;
+        await refreshCache().catch(() => {});
+        const fresh = cachedRows('orders').find(x => String(x.id) === String(editingId));
+        editingOrderUpdatedAt = fresh ? (fresh.updated_at || null) : editingOrderUpdatedAt;
+        dbgLog('WARN', 'Конфликт сохранения: обновляю updated_at заказа и повторяю запись');
+        continue;
+      }
       alert('Заказ был изменён другим пользователем. Откройте заказ заново и перенесите нужные изменения.');
       await refreshCache().catch(() => {});
       if (typeof loadAll === 'function') await loadAll().catch(() => {});
