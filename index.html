@@ -845,6 +845,23 @@
           <div class="dash-value" id="dashAds">0 ₽</div>
         </div>
       </div>
+      <div class="card" style="margin-top:18px;">
+        <div class="exp-title">Заказы, учтённые в прибыли за месяц</div>
+        <table class="orders-table">
+          <thead>
+            <tr>
+              <th>№</th>
+              <th>Дата</th>
+              <th>Заказчик</th>
+              <th>Что учтено</th>
+              <th>Прибыль</th>
+            </tr>
+          </thead>
+          <tbody id="dashProfitBody">
+            <tr class="empty-row"><td colspan="5">Выберите месяц</td></tr>
+          </tbody>
+        </table>
+      </div>
     </div>
 
     <!-- ВКЛАДКА РАСХОДЫ (admin) -->
@@ -882,6 +899,16 @@
         <input type="hidden" id="expEditId" value="">
       </div>
       <div class="card">
+        <div class="dash-controls">
+          <label for="expFilterMonth">Месяц</label>
+          <select id="expFilterMonth" class="filter-select dash-month" onchange="onExpMonthChange()"></select>
+          <label for="expFilterFrom">с</label>
+          <input type="date" id="expFilterFrom" onchange="onExpPeriodChange()">
+          <label for="expFilterTo">по</label>
+          <input type="date" id="expFilterTo" onchange="onExpPeriodChange()">
+          <button type="button" class="btn-stock-act" onclick="resetExpFilter()">Сбросить</button>
+          <span id="expFilterSum" class="dash-backup-hint"></span>
+        </div>
         <table>
           <thead><tr><th>Дата</th><th>Категория</th><th>Сумма</th><th>Комментарий</th><th></th></tr></thead>
           <tbody id="expensesBody"></tbody>
@@ -2334,14 +2361,69 @@ async function loadExpensesIfAdmin() {
     expensesLoadError = (e && e.message) ? e.message : 'Не удалось загрузить расходы. Проверьте таблицу expenses в БД и доступ.';
   }
 }
+// ===== Фильтр расходов: месяц или произвольный период =====
+function fillExpMonthFilter() {
+  const sel = document.getElementById('expFilterMonth');
+  if (!sel) return;
+  const prev = sel.value;
+  const keys = {};
+  expenses.forEach(e => { const k = dashMonthKey(e.dt); if (k) keys[k] = 1; });
+  thermoIncomeRows().forEach(r => { const k = dashMonthKey(r.dt); if (k) keys[k] = 1; });
+  const list = Object.keys(keys).sort().reverse();
+  sel.innerHTML = '<option value="">Все месяцы</option>' +
+    list.map(k => '<option value="' + k + '">' + dashMonthLabel(k) + '</option>').join('');
+  sel.value = list.includes(prev) ? prev : '';
+}
+function onExpMonthChange() {
+  const m = document.getElementById('expFilterMonth').value;
+  document.getElementById('expFilterFrom').value = m ? m + '-01' : '';
+  document.getElementById('expFilterTo').value = m ? expMonthEnd(m) : '';
+  renderExpenses();
+}
+function onExpPeriodChange() {
+  const from = document.getElementById('expFilterFrom').value;
+  const to = document.getElementById('expFilterTo').value;
+  const m = document.getElementById('expFilterMonth');
+  m.value = (from && to && from.slice(0, 7) === to.slice(0, 7) && from.slice(0, 7) === m.value) ? m.value : '';
+  renderExpenses();
+}
+function resetExpFilter() {
+  document.getElementById('expFilterMonth').value = '';
+  document.getElementById('expFilterFrom').value = '';
+  document.getElementById('expFilterTo').value = '';
+  renderExpenses();
+}
+function expMonthEnd(key) {
+  const [y, m] = key.split('-').map(Number);
+  const last = new Date(y, m, 0).getDate();
+  return key + '-' + String(last).padStart(2, '0');
+}
+function expFilterMatch(dt) {
+  const iso = dashIsoDate(dt);
+  const from = document.getElementById('expFilterFrom').value;
+  const to = document.getElementById('expFilterTo').value;
+  if (!from && !to) return true;
+  if (!iso) return false;
+  if (from && iso < from) return false;
+  if (to && iso > to) return false;
+  return true;
+}
+
 function renderExpenses() {
   const tbody = document.getElementById('expensesBody');
   if (!tbody) return;
   if (!isAdmin()) { tbody.innerHTML = '<tr><td colspan="5">Недоступно</td></tr>'; return; }
+  fillExpMonthFilter();
   const errHtml = expensesLoadError ? '<tr><td colspan="5">' + esc(expensesLoadError) + '</td></tr>' : '';
-  const rows = expenses.map(e => Object.assign({}, e, { income: false })).concat(thermoIncomeRows());
+  const rows = expenses.map(e => Object.assign({}, e, { income: false })).concat(thermoIncomeRows())
+    .filter(r => expFilterMatch(r.dt));
   rows.sort((x, y) => String(y.dt || '').localeCompare(String(x.dt || '')));
-  if (!rows.length) { tbody.innerHTML = errHtml || '<tr><td colspan="5" class="exp-empty">Расходов пока нет</td></tr>'; return; }
+  const sumEl = document.getElementById('expFilterSum');
+  if (sumEl) {
+    const total = rows.filter(r => !r.income).reduce((s, r) => s + (Number(r.amount) || 0), 0);
+    sumEl.textContent = rows.length ? 'Расходов за период: ' + fmtMoney(total) : '';
+  }
+  if (!rows.length) { tbody.innerHTML = errHtml || '<tr><td colspan="5" class="exp-empty">Расходов за выбранный период нет</td></tr>'; return; }
   tbody.innerHTML = errHtml + rows.map(e => {
     if (e.income) {
       return '<tr class="exp-income-row">' +
@@ -2439,6 +2521,30 @@ function renderDashboard() {
   if (salaryEl) salaryEl.textContent = sumByCategory('ЗП Игорь').toLocaleString('ru-RU') + ' ₽';
   const adsEl = document.getElementById('dashAds');
   if (adsEl) adsEl.textContent = sumByCategory('Директ').toLocaleString('ru-RU') + ' ₽';
+
+  const profitBody = document.getElementById('dashProfitBody');
+  if (profitBody) {
+    const profitRows = list
+      .map(o => ({ order: o, items: dashOrderThermoItems(o), amount: dashOrderProfit(o) }))
+      .filter(x => x.amount > 0)
+      .sort((a, b) => String(b.order.date || '').localeCompare(String(a.order.date || '')) || (Number(b.order.id) - Number(a.order.id)));
+    if (!profitRows.length) {
+      profitBody.innerHTML = '<tr class="empty-row"><td colspan="5">За этот месяц нет заказов, учтённых в прибыли</td></tr>';
+    } else {
+      profitBody.innerHTML = profitRows.map(x => {
+        const o = x.order;
+        const items = x.items.map(t => esc(t.name) + ' — ' + fmtMoney(t.value)).join('<br>');
+        return '<tr style="cursor:pointer" onclick="openOrderCard(' + Number(o.id) + ')">' +
+          '<td class="order-num">№' + esc(o.number || o.id) + '</td>' +
+          '<td>' + esc(fmtDate(o.date)) + '</td>' +
+          '<td>' + esc(o.name || '—') + '</td>' +
+          '<td>' + (items || '—') + '</td>' +
+          '<td class="config-profit">' + fmtMoney(x.amount) + '</td>' +
+          '</tr>';
+      }).join('') +
+      '<tr><td colspan="4" style="text-align:right;font-weight:700;">Итого прибыль</td><td class="config-profit" style="font-weight:700;">' + fmtMoney(profit) + '</td></tr>';
+    }
+  }
 }
 
 async function createFullBackup() {
