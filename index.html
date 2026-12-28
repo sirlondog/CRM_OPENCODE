@@ -844,6 +844,10 @@
           <div class="dash-label">Реклама</div>
           <div class="dash-value" id="dashAds">0 ₽</div>
         </div>
+        <div class="dash-card" title="Расходы на рекламу (Директ) ÷ количество закрытых заказов за месяц">
+          <div class="dash-label">Стоимость заказа</div>
+          <div class="dash-value" id="dashOrderCost">0 ₽</div>
+        </div>
         <div class="dash-card">
           <div class="dash-label">Расходы на такси</div>
           <div class="dash-value" id="dashTaxi">0 ₽</div>
@@ -858,12 +862,11 @@
               <th>Дата</th>
               <th>Заказчик</th>
               <th>Что учтено</th>
-              <th>Стоимость заказа</th>
               <th>Прибыль</th>
             </tr>
           </thead>
           <tbody id="dashProfitBody">
-            <tr class="empty-row"><td colspan="6">Выберите месяц</td></tr>
+            <tr class="empty-row"><td colspan="5">Выберите месяц</td></tr>
           </tbody>
         </table>
       </div>
@@ -2524,21 +2527,26 @@ function renderDashboard() {
     .reduce((s, e) => s + (Number(e.amount) || 0), 0);
   const salaryEl = document.getElementById('dashSalaryIgor');
   if (salaryEl) salaryEl.textContent = sumByCategory('ЗП Игорь').toLocaleString('ru-RU') + ' ₽';
+  const adsSum = sumByCategory('Директ');
   const adsEl = document.getElementById('dashAds');
-  if (adsEl) adsEl.textContent = sumByCategory('Директ').toLocaleString('ru-RU') + ' ₽';
+  if (adsEl) adsEl.textContent = adsSum.toLocaleString('ru-RU') + ' ₽';
+  const orderCostEl = document.getElementById('dashOrderCost');
+  if (orderCostEl) {
+    const avgOrderCost = list.length ? Math.round(adsSum / list.length) : 0;
+    orderCostEl.textContent = avgOrderCost.toLocaleString('ru-RU') + ' ₽';
+  }
   const taxiEl = document.getElementById('dashTaxi');
   if (taxiEl) taxiEl.textContent = sumByCategory('Такси').toLocaleString('ru-RU') + ' ₽';
 
   const profitBody = document.getElementById('dashProfitBody');
   if (profitBody) {
     const profitRows = list
-      .map(o => ({ order: o, items: dashOrderThermoItems(o), amount: dashOrderProfit(o), cost: configTotal(o) }))
+      .map(o => ({ order: o, items: dashOrderThermoItems(o), amount: dashOrderProfit(o) }))
       .filter(x => x.amount > 0)
       .sort((a, b) => String(b.order.date || '').localeCompare(String(a.order.date || '')) || (Number(b.order.id) - Number(a.order.id)));
     if (!profitRows.length) {
-      profitBody.innerHTML = '<tr class="empty-row"><td colspan="6">За этот месяц нет заказов, учтённых в прибыли</td></tr>';
+      profitBody.innerHTML = '<tr class="empty-row"><td colspan="5">За этот месяц нет заказов, учтённых в прибыли</td></tr>';
     } else {
-      const costTotal = profitRows.reduce((s, x) => s + x.cost, 0);
       profitBody.innerHTML = profitRows.map(x => {
         const o = x.order;
         const items = x.items.map(t => esc(t.name) + ' — ' + fmtMoney(t.value)).join('<br>');
@@ -2547,12 +2555,10 @@ function renderDashboard() {
           '<td>' + esc(fmtDate(o.date)) + '</td>' +
           '<td>' + esc(o.name || '—') + '</td>' +
           '<td>' + (items || '—') + '</td>' +
-          '<td>' + fmtMoney(x.cost) + '</td>' +
           '<td class="config-profit">' + fmtMoney(x.amount) + '</td>' +
           '</tr>';
       }).join('') +
-      '<tr><td colspan="4" style="text-align:right;font-weight:700;">Итого</td>' +
-      '<td style="font-weight:700;">' + fmtMoney(costTotal) + '</td>' +
+      '<tr><td colspan="4" style="text-align:right;font-weight:700;">Итого прибыль</td>' +
       '<td class="config-profit" style="font-weight:700;">' + fmtMoney(profit) + '</td></tr>';
     }
   }
